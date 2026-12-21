@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PDF 萬用工具箱</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-tap-highlight-color: transparent; }
+body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans TC", "Microsoft JhengHei", sans-serif; background: #f5f5f7; color: #111; line-height: 1.5; padding: 12px; -webkit-font-smoothing: antialiased; }
+@media (prefers-color-scheme: dark) { body { background: #121212; color: #eee; } }
+.container { max-width: 640px; margin: 0 auto; }
+header { text-align: center; margin-bottom: 16px; }
+h1 { font-size: 1.5rem; font-weight: 800; margin-bottom: 4px; letter-spacing: 0.2px; }
+.subtitle { font-size: 0.82rem; color: #666; max-width: 100%; }
+@media (prefers-color-scheme: dark) { .subtitle { color: #aaa; } }
+.health { font-size: 0.78rem; margin-top: 6px; color: #888; min-height: 1.1em; }
+@media (prefers-color-scheme: dark) { .health { color: #777; } }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.tab { flex: 1 1 calc(50% - 4px); min-width: 130px; background: #fff; border: 1px solid #ddd; border-radius: 12px; padding: 12px 6px; cursor: pointer; text-align: center; font-size: 0.92rem; font-weight: 700; color: #111; user-select: none; }
+@media (prefers-color-scheme: dark) { .tab { background: #1e1e1e; border-color: #333; color: #eee; } }
+.tab.active { background: #0a74da; border-color: #0a74da; color: #fff; }
+.panel { display: none; background: #fff; border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin-bottom: 16px; min-height: 220px; }
+@media (prefers-color-scheme: dark) { .panel { background: #1e1e1e; border-color: #333; color: #eee; } }
+.panel.active { display: block; }
+h2 { font-size: 1rem; margin-bottom: 10px; color: #111; }
+@media (prefers-color-scheme: dark) { h2 { color: #eee; } }
+.op-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; margin-bottom: 12px; }
+@media (max-width: 480px) { .op-grid { grid-template-columns: 1fr; } }
+.op-card { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 10px 8px; cursor: pointer; text-align: center; position: relative; overflow: hidden; }
+@media (prefers-color-scheme: dark) { .op-card { background: #1e1e1e; border-color: #333; color: #eee; } }
+.op-card.selected { border-color: #0a74da; background: #e7f0fc; }
+@media (prefers-color-scheme: dark) { .op-card.selected { background: #14364f; } }
+.op-name { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.6px; color: #0a74da; font-weight: 800; margin-bottom: 3px; }
+.op-label { font-size: 0.92rem; font-weight: 800; }
+.radio { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.85rem; }
+.radio input { accent-color: #0a74da; width: 16px; height: 16px; }
+.options { display: grid; gap: 9px; margin-bottom: 12px; }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label { font-size: 0.85rem; font-weight: 700; }
+.field input, .field select { padding: 10px 12px; border: 1px solid #bbb; border-radius: 8px; font-size: 0.95rem; background: #fff; color: #111; }
+@media (prefers-color-scheme: dark) { .field input, .field select { background: #2a2a2a; border-color: #555; color: #eee; } }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.file-zone { border: 2px dashed #0a74da; border-radius: 10px; padding: 18px 10px; text-align: center; margin-bottom: 12px; background: #f0f7fd; cursor: pointer; }
+@media (prefers-color-scheme: dark) { .file-zone { background: #1a1a1a; border-color: #0a74da; color: #eee; } }
+.file-zone.drag-over { background: #d9eafc; border-style: solid; }
+.file-zone input { display: none; }
+.zone-text { font-size: 0.88rem; font-weight: 700; }
+.file-name { margin-top: 7px; font-size: 0.82rem; color: #333; word-break: break-all; min-height: 1.1em; }
+@media (prefers-color-scheme: dark) { .file-name { color: #ccc; } }
+.btn { width: 100%; padding: 14px; border: none; border-radius: 10px; background: #0a74da; color: #fff; font-size: 1rem; font-weight: 800; cursor: pointer; }
+.btn:active { transform: scale(0.98); }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.btn.small { width: auto; padding: 8px 14px; font-size: 0.85rem; }
+.btn.secondary { background: #666; }
+.btn.savelg { width: 100%; padding: 16px; border: none; border-radius: 10px; background: #0a74da; color: #fff; font-size: 1.05rem; font-weight: 800; cursor: pointer; margin-top: 8px; }
+.progress-wrap { margin: 10px 0; display: none; }
+.progress-bar { height: 8px; background: #ddd; border-radius: 4px; overflow: hidden; }
+@media (prefers-color-scheme: dark) { .progress-bar { background: #333; } }
+.progress-fill { height: 100%; width: 0%; background: #0a74da; transition: width 0.3s; }
+.ptext { font-size: 0.82rem; margin-top: 4px; color: #555; }
+@media (prefers-color-scheme: dark) { .ptext { color: #aaa; } }
+.msg { margin-top: 8px; font-size: 0.88rem; min-height: 1.15em; }
+.msg.error { color: #c00; }
+.msg.ok { color: #080; }
+.result { margin-top: 10px; border: 1px solid #ddd; border-radius: 10px; padding: 10px; background: #fafafa; }
+@media (prefers-color-scheme: dark) { .result { background: #252525; border-color: #333; color: #eee; } }
+textarea.res { width: 100%; height: 130px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88rem; resize: vertical; }
+@media (prefers-color-scheme: dark) { textarea.res { background: #2a2a2a; border-color: #555; color: #eee; } }
+.btn-copy { width: 100%; padding: 10px; border: none; border-radius: 8px; background: #0a74da; color: #fff; font-weight: 800; cursor: pointer; margin-top: 8px; font-size: 0.9rem; }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.thumb-card { border: 1px solid #bbb; border-radius: 8px; padding: 5px; background: #fff; text-align: center; position: relative; }
+@media (prefers-color-scheme: dark) { .thumb-card { background: #252525; border-color: #444; color: #eee; } }
+.thumb-img { width: 82px; height: 110px; object-fit: contain; background: #eee; margin: 0 auto 5px; display: block; border-radius: 4px; transition: transform 0.2s; }
+@media (prefers-color-scheme: dark) { .thumb-img { background: #333; } }
+.thumb-actions { display: flex; gap: 5px; justify-content: center; flex-wrap: wrap; }
+.tiny { padding: 3px 7px; font-size: 0.72rem; border: 1px solid #bbb; border-radius: 6px; background: #f5f5f5; cursor: pointer; }
+@media (prefers-color-scheme: dark) { .tiny { background: #333; border-color: #555; color: #eee; } }
+.tiny.deleted { opacity: 0.5; text-decoration: line-through; }
+.thumb-card.deleted .thumb-img { filter: grayscale(1) brightness(0.5); }
+.empty { text-align: center; color: #888; padding: 30px 10px; }
+</style>
+</head>
+<body>
+<div class="container">
+<header>
+<h1>PDF 萬用工具箱</h1>
+<div class="subtitle">檔案 15 分鐘後自動刪除，不留備份；不用交給可能偷偷備份的第三方網站。</div>
+<div class="health" id="health">健康檢查中…</div>
+</header>
+
+<div class="tabs" role="tablist">
+<div class="tab active" data-tab="arrange" role="tab" aria-selected="true">整理</div>
+<div class="tab" data-tab="image" role="tab" aria-selected="false">圖片互轉</div>
+<div class="tab" data-tab="secure" role="tab" aria-selected="false">壓縮安全</div>
+<div class="tab" data-tab="ocr" role="tab" aria-selected="false">文字OCR</div>
+<div class="tab" data-tab="office" role="tab" aria-selected="false">Office轉換</div>
+</div>
+
+<!-- 整理 -->
+<div id="panel-arrange" class="panel active">
+<h2>整理</h2>
+<div class="op-grid">
+<div class="op-card" data-op="merge"><div class="op-name">多檔合併</div><div class="op-label">merge</div><label class="radio"><input type="radio" name="op-arrange" value="merge" checked><span>選擇</span></label></div>
+<div class="op-card" data-op="split"><div class="op-name">拆分提取</div><div class="op-label">split</div><label class="radio"><input type="radio" name="op-arrange" value="split"><span>選擇</span></label></div>
+<div class="op-card" data-op="organize"><div class="op-name">頁面重排</div><div class="op-label">organize</div><label class="radio"><input type="radio" name="op-arrange" value="organize"><span>選擇</span></label></div>
+</div>
+<div id="opts-arrange" class="options"></div>
+<div class="file-zone" id="zone-arrange"><div class="zone-text" id="zt-arrange">點選上傳 PDF</div><input type="file" id="file-arrange" accept=".pdf" multiple><div class="file-name" id="fn-arrange"></div></div>
+<button class="btn" id="btn-arrange">開始處理</button>
+<div class="progress-wrap" id="pw-arrange"><div class="progress-bar"><div class="progress-fill" id="pf-arrange"></div></div><div class="ptext" id="pt-arrange">0%</div></div>
+<div class="msg" id="msg-arrange"></div>
+<div id="res-arrange" class="result" style="display:none;"></div>
+</div>
+
+<!-- 圖片互轉 -->
+<div id="panel-image" class="panel">
+<h2>圖片互轉</h2>
+<div class="op-grid">
+<div class="op-card" data-op="images_to_pdf"><div class="op-name">圖片轉PDF</div><div class="op-label">images_to_pdf</div><label class="radio"><input type="radio" name="op-image" value="images_to_pdf" checked><span>選擇</span></label></div>
+<div class="op-card" data-op="pdf_to_images"><div class="op-name">PDF轉圖片</div><div class="op-label">pdf_to_images</div><label class="radio"><input type="radio" name="op-image" value="pdf_to_images"><span>選擇</span></label></div>
+</div>
+<div id="opts-image" class="options"></div>
+<div class="file-zone" id="zone-image"><div class="zone-text" id="zt-image">點選上傳</div><input type="file" id="file-image" accept=".pdf" multiple><div class="file-name" id="fn-image"></div></div>
+<button class="btn" id="btn-image">開始處理</button>
+<div class="progress-wrap" id="pw-image"><div class="progress-bar"><div class="progress-fill" id="pf-image"></div></div><div class="ptext" id="pt-image">0%</div></div>
+<div class="msg" id="msg-image"></div>
+<div id="res-image" class="result" style="display:none;"></div>
+</div>
+
+<!-- 壓縮安全 -->
+<div id="panel-secure" class="panel">
+<h2>壓縮安全</h2>
+<div class="op-grid">
+<div class="op-card" data-op="compress"><div class="op-name">瘦身壓縮</div><div class="op-label">compress</div><label class="radio"><input type="radio" name="op-secure" value="compress" checked><span>選擇</span></label></div>
+<div class="op-card" data-op="repair"><div class="op-name">修復損壞PDF</div><div class="op-label">repair</div><label class="radio"><input type="radio" name="op-secure" value="repair"><span>選擇</span></label></div>
+<div class="op-card" data-op="protect"><div class="op-name">加密上鎖</div><div class="op-label">protect</div><label class="radio"><input type="radio" name="op-secure" value="protect"><span>選擇</span></label></div>
+<div class="op-card" data-op="unlock"><div class="op-name">解除密碼</div><div class="op-label">unlock</div><label class="radio"><input type="radio" name="op-secure" value="unlock"><span>選擇</span></label></div>
+<div class="op-card" data-op="metadata_clean"><div class="op-name">清除隱藏資訊</div><div class="op-label">metadata_clean</div><label class="radio"><input type="radio" name="op-secure" value="metadata_clean"><span>選擇</span></label></div>
+</div>
+<div id="opts-secure" class="options"></div>
+<div class="file-zone" id="zone-secure"><div class="zone-text" id="zt-secure">點選上傳 PDF</div><input type="file" id="file-secure" accept=".pdf"><div class="file-name" id="fn-secure"></div></div>
+<button class="btn" id="btn-secure">開始處理</button>
+<div class="progress-wrap" id="pw-secure"><div class="progress-bar"><div class="progress-fill" id="pf-secure"></div></div><div class="ptext" id="pt-secure">0%</div></div>
+<div class="msg" id="msg-secure"></div>
+<div id="res-secure" class="result" style="display:none;"></div>
+</div>
+
+<!-- 文字OCR -->
+<div id="panel-ocr" class="panel">
+<h2>文字OCR</h2>
+<div class="op-grid">
+<div class="op-card" data-op="extract_text"><div class="op-name">提取文字</div><div class="op-label">extract_text</div><label class="radio"><input type="radio" name="op-ocr" value="extract_text" checked><span>選擇</span></label></div>
+<div class="op-card" data-op="ocr"><div class="op-name">掃描檔OCR</div><div class="op-label">ocr</div><label class="radio"><input type="radio" name="op-ocr" value="ocr"><span>選擇</span></label></div>
+</div>
+<div id="opts-ocr" class="options"></div>
+<div class="file-zone" id="zone-ocr"><div class="zone-text" id="zt-ocr">點選上傳 PDF</div><input type="file" id="file-ocr" accept=".pdf"><div class="file-name" id="fn-ocr"></div></div>
+<button class="btn" id="btn-ocr">開始處理</button>
+<div class="progress-wrap" id="pw-ocr"><div class="progress-bar"><div class="progress-fill" id="pf-ocr"></div></div><div class="ptext" id="pt-ocr">0%</div></div>
+<div class="msg" id="msg-ocr"></div>
+<div id="res-ocr" class="result" style="display:none;">
+<textarea class="res" id="tx-ocr" readonly></textarea>
+<button class="btn-copy" id="cp-ocr">一鍵複製</button>
+</div>
+</div>
+
+<!-- Office轉換 -->
+<div id="panel-office" class="panel">
+<h2>Office轉換</h2>
+<div class="op-grid">
+<div class="op-card" data-op="office_to_pdf"><div class="op-name">Office轉PDF</div><div class="op-label">office_to_pdf</div><label class="radio"><input type="radio" name="op-office" value="office_to_pdf" checked><span>選擇</span></label></div>
+<div class="op-card" data-op="pdf_to_word"><div class="op-name">PDF轉Word</div><div class="op-label">pdf_to_word</div><label class="radio"><input type="radio" name="op-office" value="pdf_to_word"><span>選擇</span></label></div>
+<div class="op-card" data-op="pdf_to_excel"><div class="op-name">PDF轉Excel</div><div class="op-label">pdf_to_excel</div><label class="radio"><input type="radio" name="op-office" value="pdf_to_excel"><span>選擇</span></label></div>
+</div>
+<div id="opts-office" class="options"></div>
+<div class="file-zone" id="zone-office"><div class="zone-text" id="zt-office">點選上傳</div><input type="file" id="file-office" accept=".docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf" multiple><div class="file-name" id="fn-office"></div></div>
+<button class="btn" id="btn-office">開始處理</button>
+<div class="progress-wrap" id="pw-office"><div class="progress-bar"><div class="progress-fill" id="pf-office"></div></div><div class="ptext" id="pt-office">0%</div></div>
+<div class="msg" id="msg-office"></div>
+<div id="res-office" class="result" style="display:none;"></div>
+</div>
+
+</div>
+<script>
+(function(){
+const BASE='';
+function $(id){return document.getElementById(id);}
+function setMsg(id,text,err){const el=$(id); el.textContent=text||''; el.className='msg'+(err?' error':(text?' ok':'')); el.style.display=text?'block':'none';}
+function basename(p){return p.split(/[\/\\]/).pop();}
+
+const tabs=document.querySelectorAll('.tab');
+const panels=document.querySelectorAll('.panel');
+const panelRadios={arrange:document.querySelectorAll('input[name="op-arrange"]'),image:document.querySelectorAll('input[name="op-image"]'),secure:document.querySelectorAll('input[name="op-secure"]'),ocr:document.querySelectorAll('input[name="op-ocr"]'),office:document.querySelectorAll('input[name="op-office"]')};
+const acceptByOp={merge:'.pdf',split:'.pdf',organize:'.pdf',images_to_pdf:'image/*',pdf_to_images:'.pdf',compress:'.pdf',repair:'.pdf',protect:'.pdf',unlock:'.pdf',metadata_clean:'.pdf',extract_text:'.pdf',ocr:'.pdf',office_to_pdf:'.docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf',pdf_to_word:'.pdf',pdf_to_excel:'.pdf'};
+let state={tab:'arrange',op:'merge',files:[],organize:{file:null,pages:[]}};
+let lastResult={}, curJobId={};
+
+function switchTab(tab){
+ state.tab=tab;
+ tabs.forEach(t=>{t.classList.toggle('active',t.dataset.tab===tab); t.setAttribute('aria-selected',t.dataset.tab===tab);});
+ panels.forEach(p=>p.classList.toggle('active',p.id==='panel-'+tab));
+ const radios=panelRadios[tab];
+ if(radios.length){ radios[0].checked=true; selectOp(tab,radios[0].value); }
+ healthCheck();
+}
+tabs.forEach(t=>t.addEventListener('click',()=>switchTab(t.dataset.tab)));
+
+function selectOp(tab,op){
+ state.op=op; state.files=[];
+ const inp=$('file-'+tab); if(inp){inp.value=''; inp.onchange=null;}
+ const fn=$('fn-'+tab); if(fn) fn.textContent='';
+ const zt=$('zt-'+tab); if(zt) zt.textContent='點選上傳'+(acceptByOp[op]?' ('+acceptByOp[op]+')':'');
+ const zone=$('zone-'+tab); if(zone) zone.classList.remove('drag-over');
+ const res=$('res-'+tab); if(res){res.style.display='none';res.innerHTML='';}
+ const prog=$('pw-'+tab); if(prog) prog.style.display='none';
+ setMsg('msg-'+tab,'');
+ renderOptions(tab,op);
+ const inp2=$('file-'+tab);
+ if(op==='organize'){ inp2.onchange=(e)=>handleOrganizePick(e); }
+ else { inp2.onchange=(e)=>fileChange(tab,e); }
+}
+
+function fileChange(tab,e){
+ const files=Array.from(e.target.files||[]); if(!files.length)return;
+ state.files=files;
+ const el=$('fn-'+tab); if(el) el.textContent=files.map(f=>f.name).join(', ');
+ const zt=$('zt-'+tab); if(zt) zt.textContent=files.length+' 個檔案';
+}
+
+function renderOptions(tab,op){
+ const cont=$('opts-'+tab); cont.innerHTML='';
+ const add=(html)=>{cont.insertAdjacentHTML('beforeend',html);};
+ if(op==='split'){
+   add('<div class="field"><label>範圍 ranges</label><input type="text" id="opt-split-ranges" placeholder="1-3,5,8-10"></div>');
+   add('<div class="field"><label>模式 mode</label><select id="opt-split-mode"><option value="extract">extract 提取</option><option value="each">each 拆分每頁</option></select></div>');
+ } else if(op==='pdf_to_images'){
+   add('<div class="row"><div class="field"><label>格式</label><select id="opt-img-format"><option value="png">png</option><option value="jpg">jpg</option></select></div><div class="field"><label>dpi</label><select id="opt-img-dpi"><option value="150">150</option><option value="300">300</option></select></div></div>');
+ } else if(op==='compress'){
+   add('<div class="field"><label>壓縮等級 level</label><select id="opt-comp-level"><option value="light">light 輕度 150</option><option value="medium" selected>medium 中度 110 推薦</option><option value="extreme">extreme 極限 72</option></select></div>');
+ } else if(op==='protect'||op==='unlock'){
+   add('<div class="field"><label>密碼 password</label><input type="password" id="opt-pw"></div>');
+ }
+ const inp=$('file-'+tab); if(inp) inp.accept=acceptByOp[op];
+}
+
+function dragUI(tab){
+ const zone=$('zone-'+tab);
+ ['dragenter','dragover'].forEach(ev=>zone.addEventListener(ev,(e)=>{e.preventDefault(); zone.classList.add('drag-over');}));
+ ['dragleave','drop'].forEach(ev=>zone.addEventListener(ev,(e)=>{e.preventDefault(); zone.classList.remove('drag-over');}));
+ zone.addEventListener('drop',(e)=>{
+   e.preventDefault(); zone.classList.remove('drag-over');
+   const files=Array.from(e.dataTransfer.files||[]); if(!files.length)return;
+   state.files=files;
+   const inp=$('file-'+tab);
+   if(inp){const dt=new DataTransfer(); files.forEach(f=>dt.items.add(f)); inp.files=dt.files;}
+   const el=$('fn-'+tab); if(el) el.textContent=files.map(f=>f.name).join(', ');
+   const zt=$('zt-'+tab); if(zt) zt.textContent=files.length+' 個檔案';
+ });
+}
+['arrange','image','secure','ocr','office'].forEach(dragUI);
+['arrange','image','secure','ocr','office'].forEach(tab=>{
+ const btn=$('btn-'+tab); if(btn) btn.addEventListener('click',()=>run(tab));
+});
+
+async function healthCheck(){
+ try{const r=await fetch(BASE+'/api/health'); const j=await r.json(); $('health').textContent=j.ok?('服務正常'+(j.libreoffice?'・Office 轉換可用':'・Office 轉換未安裝')):'服務異常';}catch(e){$('health').textContent='健康檢查失敗';}
+}
+healthCheck();
+
+function buildParams(tab,op){
+ const g=id=>{const el=$(id); return el?el.value:'';};
+ if(op==='split') return {mode:g('opt-split-mode'),ranges:g('opt-split-ranges')};
+ if(op==='organize') return {order:state.organize.pages.map(p=>p.index),rotations:Object.fromEntries(state.organize.pages.map(p=>[p.index,p.rotation]))};
+ if(op==='pdf_to_images') return {format:g('opt-img-format'),dpi:g('opt-img-dpi')};
+ if(op==='compress') return {level:g('opt-comp-level')};
+ if(op==='protect'||op==='unlock') return {password:g('opt-pw')};
+ return {};
+}
+
+async function run(tab){
+ const op=state.op;
+ if(!state.files.length){setMsg('msg-'+tab,'請先選擇檔案',true);return;}
+ const params=buildParams(tab,op);
+ const fd=new FormData();
+ state.files.forEach(f=>fd.append('files',f));
+ fd.append('op',op); fd.append('params',JSON.stringify(params));
+ const btn=$('btn-'+tab); btn.disabled=true; btn.textContent='處理中…';
+ const prog=$('pw-'+tab); if(prog) prog.style.display='block';
+ const fill=$('pf-'+tab); if(fill) fill.style.width='0%';
+ const pt=$('pt-'+tab); if(pt) pt.textContent='0%';
+ setMsg('msg-'+tab,'');
+ const res=$('res-'+tab); if(res){res.style.display='none';res.innerHTML='';}
+ try{
+   const r=await fetch(BASE+'/api/task',{method:'POST',body:fd});
+   const j=await r.json();
+   if(!j.job_id) throw new Error(j.message||'建立任務失敗');
+   curJobId[tab]=j.job_id; poll(tab,j.job_id);
+ }catch(e){setMsg('msg-'+tab,e.message,true);btn.disabled=false;btn.textContent='開始處理';const prog=$('pw-'+tab); if(prog) prog.style.display='none';}
+}
+
+async function poll(tab,jobId){
+ let tick=async()=>{
+   try{
+     const r=await fetch(BASE+'/api/status/'+encodeURIComponent(jobId));
+     const j=await r.json();
+     const fill=$('pf-'+tab); const pt=$('pt-'+tab);
+     if(fill) fill.style.width=(j.progress||0)+'%';
+     if(pt) pt.textContent=(j.progress||0)+'%';
+     if(j.message) setMsg('msg-'+tab,j.message,false);
+     if(j.status==='done'){ lastResult[tab]=j; finish(tab,j); return; }
+     if(j.status==='error'){ fail(tab,j.message||'錯誤'); return; }
+   }catch(e){}
+ };
+ tick();
+ const iv=setInterval(async()=>{await tick(); if(lastResult[tab]&&curJobId[tab]===jobId) clearInterval(iv);},800);
+}
+function finish(tab,j){
+ const btn=$('btn-'+tab); btn.disabled=false; btn.textContent='開始處理';
+ const prog=$('pw-'+tab); if(prog) prog.style.display='none';
+ showResult(tab,j);
+}
+function fail(tab,msg){ lastResult[tab]={error:msg};
+ const btn=$('btn-'+tab); btn.disabled=false; btn.textContent='開始處理';
+ const prog=$('pw-'+tab); if(prog) prog.style.display='none';
+ setMsg('msg-'+tab,msg,true);
+}
+function showResult(tab,j){
+ const res=$('res-'+tab); if(!res) return;
+ res.style.display='block'; res.innerHTML='';
+ if(j.result_text){
+   const ta=document.createElement('textarea'); ta.className='res'; ta.readOnly=true; ta.value=j.result_text; res.appendChild(ta);
+   const cp=document.createElement('button'); cp.className='btn-copy'; cp.textContent='一鍵複製';
+   cp.onclick=()=>{ta.select();try{document.execCommand('copy')}catch(e){}cp.textContent='已複製';setTimeout(()=>cp.textContent='一鍵複製',1200);};
+   res.appendChild(cp);
+ }
+ const dl=document.createElement('button'); dl.className='btn savelg'; dl.textContent='💾 儲存檔案：'+basename(j.filename||'下載');
+ dl.onclick=()=>saveFile(tab); res.appendChild(dl);
+}
+async function saveFile(tab){
+ const j=lastResult[tab]; const jobId=curJobId[tab]; if(!j||!jobId)return;
+ try{
+   const r=await fetch(BASE+'/api/download/'+encodeURIComponent(jobId));
+   if(!r.ok) throw new Error('下載失敗');
+   const blob=await r.blob(); const name=basename(j.filename||'file'); const url=URL.createObjectURL(blob);
+   const file=new File([blob],name);
+   if(navigator.share && navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file]}); }
+   else { const a=document.createElement('a'); a.href=url; a.download=name; a.click(); }
+   URL.revokeObjectURL(url);
+ }catch(e){setMsg('msg-'+tab,e.message,true);}
+}
+
+// ---------- Organize ----------
+async function handleOrganizePick(e){
+ const file=e.target.files[0]; if(!file)return;
+ state.organize.file=file; state.organize.pages=[];
+ const zt=$('zt-arrange'); if(zt) zt.textContent=file.name;
+ setMsg('msg-arrange','');
+ const fd=new FormData(); fd.append('files',file);
+ try{
+   const r=await fetch(BASE+'/api/preview',{method:'POST',body:fd});
+   const j=await r.json(); state.organize.pages=(j.pages||[]).map((p,i)=>({index:p.index,rotation:0,deleted:false,thumb:p.thumb})); renderThumbs();
+ }catch(err){setMsg('msg-arrange','預覽失敗：'+err.message,true);}
+}
+let thumbListenerAttached=false;
+function renderThumbs(){
+ const cont=$('opts-arrange'); cont.innerHTML='';
+ cont.insertAdjacentHTML('beforeend','<div class="field"><div class="thumbs" id="thumbs"></div></div>');
+ const tb=$('thumbs');
+ state.organize.pages.forEach((pg,i)=>{
+   tb.insertAdjacentHTML('beforeend','<div class="thumb-card" data-i="'+i+'" style="transform:rotate('+state.organize.pages[i].rotation+'deg)"><img class="thumb-img" src="'+pg.thumb+'" alt=""><div class="thumb-actions"><button class="tiny" data-a="l">左轉90</button><button class="tiny" data-a="r">右轉90</button><button class="tiny" data-a="del">刪除</button><button class="tiny" data-a="up">上移</button><button class="tiny" data-a="down">下移</button></div></div>');
+ });
+ if(!thumbListenerAttached){
+   cont.addEventListener('click',(e)=>{
+     const bt=e.target.closest('button'); if(!bt)return;
+     const card=bt.closest('.thumb-card'); if(!card)return;
+     let i=+card.dataset.i; const pages=state.organize.pages; const p=pages[i]; const a=bt.dataset.a;
+     if(a==='l'){p.rotation=((p.rotation-90)%360+360)%360;}
+     else if(a==='r'){p.rotation=(p.rotation+90)%360;}
+     else if(a==='del'){p.deleted=!p.deleted;}
+     else if(a==='up'&&i>0){movePage(i,i-1); i=i-1;}
+     else if(a==='down'&&i<pages.length-1){movePage(i,i+1); i=i+1;}
+     renderThumbs();
+     return;
+   });
+   thumbListenerAttached=true;
+ }
+ Array.from(tb.querySelectorAll('.thumb-card')).forEach((card,i)=>{
+   const p=state.organize.pages[i];
+   card.style.transform='rotate('+p.rotation+'deg)';
+   card.classList.toggle('deleted',p.deleted);
+ });
+ const sub=document.createElement('button'); sub.className='btn secondary'; sub.textContent='確認頁面順序並提交'; sub.style.marginTop='8px'; sub.style.width='auto';
+ sub.onclick=()=>{
+   const live=state.organize.pages.filter(p=>!p.deleted);
+   state.organize.pages=live;
+   state.files=[state.organize.file];
+   const zt=$('zt-arrange'); if(zt) zt.textContent=state.organize.file.name+' (共'+live.length+'頁)';
+   run('arrange');
+ };
+ cont.appendChild(sub);
+}
+function movePage(i,j){const arr=state.organize.pages;const t=arr[i];arr.splice(i,1);arr.splice(j,0,t);}
+
+})();
+</script>
+</body>
+</html>

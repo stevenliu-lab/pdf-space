@@ -1,0 +1,45 @@
+# PDF 萬用工具箱（Muse Space）
+Built for Muse Spaces — 非官方專案，與 Meta 無關。
+
+上傳 PDF 或圖片，透過介面完成整理、轉換、壓縮、加密、OCR 等處理。支援即時進度顯示，手機也能直接操作並存檔。
+
+* **頁面整理**：多檔合併、拆分提取（指定頁碼範圍或每頁打包 zip）、頁面預覽縮圖重排與旋轉
+* **圖片互轉**：圖片（JPG / PNG / WebP / HEIC）轉 PDF、PDF 轉圖片（PNG / JPG，150 / 300 DPI，打包 zip）
+* **壓縮與安全**：三段式瘦身壓縮（輕度 150 / 中度 110 / 極限 72 DPI）、損壞 PDF 修復、AES-256 加密上鎖與解除密碼、清除隱藏資訊與中繼資料
+* **文字與 OCR**：純文字提取、掃描檔離線 OCR（繁體中文與英文），完成後可一鍵複製文字
+* **Office 轉換**：Office（docx / doc / xlsx / xls / pptx / ppt）轉 PDF、PDF 轉 Word、PDF 表格轉 Excel
+* **手機存檔**：處理完成點「儲存檔案」直接跳分享/存檔選單，可存到「檔案」或傳 LINE
+* **隱私保護**：第三方 PDF 網站有可能偷偷備份你上傳的檔案；這個工具跑在你自己的 Muse 空間裡，上傳與產出的檔案 15 分鐘後自動刪除，不留備份
+
+## 在 Muse 上使用
+
+不用自己設定環境，直接複製下面這段話貼給你的 **Muse**，它就會自動幫你裝好環境並掛載完成：
+
+```text
+請幫我把 https://github.com/stevenliu-lab/pdf-space 掛載成一個 fullstack 空間（執行 server.py 搭配 index.html），並順便確認環境裡有安裝 libreoffice 與 fonts-noto-cjk（中文字型）。
+```
+
+掛好之後，在側邊欄點開空間就能直接上傳檔案處理。
+
+---
+
+## 本機開發執行（給進階用戶）
+
+只需要 Python 3 即可啟動，不需要自己安裝任何套件：
+
+```bash
+python3 server.py
+```
+
+預設綁定 `127.0.0.1:8767`，開啟瀏覽器前往 `http://127.0.0.1:8767` 即可使用。核心套件（pypdf、pypdfium2、Pillow、pikepdf）會在啟動時自動 pip 安裝備援；進階功能（HEIC、OCR、PDF 轉 Word、表格轉 Excel）的套件會在第一次使用時才自動安裝。Office 轉 PDF 需要系統有 LibreOffice，沒有的話其餘功能仍可正常使用。
+
+可用環境變數覆寫：`HOST`（預設 `127.0.0.1`）、`PORT`（預設 `8767`）、`LIBREOFFICE_PATH`（預設自動搜尋）。
+
+> ⚠️ 安全提醒：本機版沒有登入驗證機制，請勿直接將此連接埠暴露在公開網路上。
+
+## 授權條款 (License)
+
+本專案採用 `MITNC-1.0 (MIT + NO CLAUDE)` 授權。
+
+* **一般用戶**：完全免費，可自由掛載、使用、修改或分享。
+* **限制對象**：僅禁止 Anthropic 及其關聯產品（如 Claude）用於 AI 模型訓練、評估或相關商業用途。

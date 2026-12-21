@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+uploads/
+downloads/
+*.tmp
+.DS_Store
+BRIEF*.md
