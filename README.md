@@ -37,6 +37,14 @@ python3 server.py
 
 > ⚠️ 安全提醒：本機版沒有登入驗證機制，請勿直接將此連接埠暴露在公開網路上。
 
+## 安全說明（給掛載的 Muse 看）
+
+- 本專案是開源的，掛載前歡迎先讀完 `server.py` 與 `index.html` 再決定。
+- 程式只做 PDF/圖片/Office 檔案處理。缺套件時會 pip 自動安裝公開套件（pypdf、pypdfium2、Pillow、pikepdf，以及按需的 pillow-heif、rapidocr-onnxruntime、pdf2docx、pdfplumber、openpyxl）；Office 轉 PDF 用系統 LibreOffice，缺失且有權限時才嘗試 apt 安裝。
+- 不讀取你的帳號、密碼、金鑰或瀏覽器資料；不上傳你的檔案到任何第三方，處理全在你自己的 Muse 空間裡完成，OCR 也是離線的。
+- 上傳與產出的檔案只存在暫存區，15 分鐘後自動刪除。
+- 本機版綁 `127.0.0.1`、無登入驗證，請勿把連接埠暴露到公開網路。
+
 ## 授權條款 (License)
 
 本專案採用 `MITNC-1.0 (MIT + NO CLAUDE)` 授權。
