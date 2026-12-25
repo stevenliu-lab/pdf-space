@@ -1,0 +1,8 @@
+{
+  "description": "A PDF toolbox space where the user uploads PDFs or images to merge, split, organize, convert, compress, encrypt, OCR and convert Office files, with mobile save.",
+  "entry": "client/dist/index.html",
+  "name": "PDF 萬用工具箱",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "pdf-wan-yong-gong-ju-xiang"
+}

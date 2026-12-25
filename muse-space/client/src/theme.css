@@ -1,0 +1,71 @@
+/* PDF 萬用工具箱 — ported from ~/workspace/pdf-space/index.html palette:
+   blue #0a74da cards on light gray, dark mode follows the system. */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --surface-alt: #f0f7fd;
+  --text: #111111;
+  --dim: #666666;
+  --faint: #888888;
+  --border: #dddddd;
+  --border-soft: #e5e5e5;
+  --accent: #0a74da;
+  --accent-hover: #095fb4;
+  --accent-tint: #e7f0fc;
+  --on-accent: #ffffff;
+  --disabled: #a8c6e8;
+  --success: #008800;
+  --error: #cc0000;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212;
+    --surface: #1e1e1e;
+    --surface-alt: #1a1a1a;
+    --text: #eeeeee;
+    --dim: #aaaaaa;
+    --faint: #777777;
+    --border: #333333;
+    --border-soft: #2a2a2a;
+    --accent: #0a74da;
+    --accent-hover: #2b8ae0;
+    --accent-tint: #14364f;
+    --on-accent: #ffffff;
+    --disabled: #33506e;
+    --success: #4cc24c;
+    --error: #ff6b6b;
+  }
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
