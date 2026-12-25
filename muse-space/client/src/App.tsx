@@ -3,6 +3,12 @@
 // 選功能 → 上傳（點選/拖放，分段上傳進度）→ 處理進度 →
 // 文字結果一鍵複製 / 成品手機分享存檔。頁面重排先抓縮圖預覽，
 // 左轉/右轉/刪除/上移/下移後再送出。
+//
+// 畫面狀態持久化：分類、功能、選項（密碼除外）、檔名、任務編號與
+// 重排預覽編號/調整存在 localStorage，頁面重新載入、切換 App、離開
+// 再回來都會恢復並繼續輪詢，完成後下載按鈕還在。localStorage 被清
+// 掉時，改向伺服器問最近一個任務（getLatestJob，只回給空間擁有者）
+// 接回來。卡死無進度的任務由伺服器標記失敗，這裡顯示錯誤可重試。
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -85,6 +91,99 @@ interface OrganizePage {
   thumb: string;
 }
 
+type SplitMode = "extract" | "each";
+type ImgFormat = "png" | "jpg";
+type ImgDpi = "150" | "300";
+type CompressLevel = "light" | "medium" | "extreme";
+
+interface PageAdjustment {
+  index: number;
+  rotation: number;
+  deleted: boolean;
+}
+
+interface PersistedState {
+  tabId: string;
+  op: Op;
+  splitMode: SplitMode;
+  splitRanges: string;
+  imgFormat: ImgFormat;
+  imgDpi: ImgDpi;
+  compressLevel: CompressLevel;
+  fileNames: string[];
+  jobId: string | null;
+  previewJobId: string | null;
+  // A job the user cleared (or that expired) must not be resurrected by
+  // the server-side latest-job recovery on the next load.
+  dismissedJobId: string | null;
+  organizeAdjustments: PageAdjustment[];
+}
+
+const STORAGE_KEY = "pdf-toolbox-state-v1";
+const ALL_OPS: Op[] = TABS.flatMap((t) => t.ops.map((o) => o.op));
+
+function tabIdForOp(op: Op): string {
+  return TABS.find((t) => t.ops.some((o) => o.op === op))?.id ?? TABS[0]!.id;
+}
+
+function loadPersistedState(): PersistedState {
+  const fallback: PersistedState = {
+    tabId: "arrange",
+    op: "merge",
+    splitMode: "extract",
+    splitRanges: "",
+    imgFormat: "png",
+    imgDpi: "150",
+    compressLevel: "medium",
+    fileNames: [],
+    jobId: null,
+    previewJobId: null,
+    dismissedJobId: null,
+    organizeAdjustments: [],
+  };
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    const op = ALL_OPS.includes(parsed.op as Op) ? (parsed.op as Op) : "merge";
+    return {
+      tabId: tabIdForOp(op),
+      op,
+      splitMode: parsed.splitMode === "each" ? "each" : "extract",
+      splitRanges: typeof parsed.splitRanges === "string" ? parsed.splitRanges : "",
+      imgFormat: parsed.imgFormat === "jpg" ? "jpg" : "png",
+      imgDpi: parsed.imgDpi === "300" ? "300" : "150",
+      compressLevel:
+        parsed.compressLevel === "light" || parsed.compressLevel === "extreme"
+          ? parsed.compressLevel
+          : "medium",
+      fileNames: Array.isArray(parsed.fileNames)
+        ? parsed.fileNames.filter((n): n is string => typeof n === "string")
+        : [],
+      jobId: typeof parsed.jobId === "string" && parsed.jobId ? parsed.jobId : null,
+      previewJobId:
+        typeof parsed.previewJobId === "string" && parsed.previewJobId
+          ? parsed.previewJobId
+          : null,
+      dismissedJobId:
+        typeof parsed.dismissedJobId === "string" && parsed.dismissedJobId
+          ? parsed.dismissedJobId
+          : null,
+      organizeAdjustments: Array.isArray(parsed.organizeAdjustments)
+        ? parsed.organizeAdjustments.filter(
+            (a): a is PageAdjustment =>
+              !!a &&
+              typeof a.index === "number" &&
+              typeof a.rotation === "number" &&
+              typeof a.deleted === "boolean",
+          )
+        : [],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -96,31 +195,84 @@ async function chunkToBase64(file: File, start: number, end: number): Promise<st
 }
 
 export function App() {
-  const [tabId, setTabId] = useState("arrange");
-  const [op, setOp] = useState<Op>("merge");
+  // Read once on mount; every change below is written back by the persist
+  // effect, so a reload / app switch restores exactly where the user left.
+  const [restored] = useState<PersistedState>(loadPersistedState);
+  const [tabId, setTabId] = useState(restored.tabId);
+  const [op, setOp] = useState<Op>(restored.op);
   const [files, setFiles] = useState<File[]>([]);
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [fileNames, setFileNames] = useState<string[]>(restored.fileNames);
+  const [phase, setPhase] = useState<Phase>(restored.jobId ? "processing" : "idle");
   const [uploadPct, setUploadPct] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
   const [result, setResult] = useState<TaskResult | null>(null);
-  const [pendingJobId, setPendingJobId] = useState<string | null>(null);
+  const [pendingJobId, setPendingJobId] = useState<string | null>(restored.jobId);
+  const [dismissedJobId, setDismissedJobId] = useState<string | null>(restored.dismissedJobId);
   const [dragover, setDragover] = useState(false);
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Once the user touches the form, a late latest-job recovery / server
+  // sync must not overwrite what they picked.
+  const interactedRef = useRef(false);
+  const adoptedLatestRef = useRef(false);
+  const syncedJobRef = useRef<string | null>(null);
+  const appliedPreviewRef = useRef<string | null>(null);
 
-  // Options
-  const [splitMode, setSplitMode] = useState<"extract" | "each">("extract");
-  const [splitRanges, setSplitRanges] = useState("");
-  const [imgFormat, setImgFormat] = useState<"png" | "jpg">("png");
-  const [imgDpi, setImgDpi] = useState<"150" | "300">("150");
-  const [compressLevel, setCompressLevel] = useState<"light" | "medium" | "extreme">("medium");
+  // Options (password is deliberately never persisted)
+  const [splitMode, setSplitMode] = useState<SplitMode>(restored.splitMode);
+  const [splitRanges, setSplitRanges] = useState(restored.splitRanges);
+  const [imgFormat, setImgFormat] = useState<ImgFormat>(restored.imgFormat);
+  const [imgDpi, setImgDpi] = useState<ImgDpi>(restored.imgDpi);
+  const [compressLevel, setCompressLevel] = useState<CompressLevel>(restored.compressLevel);
   const [password, setPassword] = useState("");
 
   // Organize
   const [organizePages, setOrganizePages] = useState<OrganizePage[]>([]);
-  const [previewState, setPreviewState] = useState<"idle" | "loading" | "ready" | "error">("idle");
-  const [previewJobId, setPreviewJobId] = useState<string | null>(null);
+  const [savedAdjustments, setSavedAdjustments] = useState<PageAdjustment[]>(
+    restored.organizeAdjustments,
+  );
+  const [previewState, setPreviewState] = useState<"idle" | "loading" | "ready" | "error">(
+    restored.previewJobId && restored.op === "organize" ? "loading" : "idle",
+  );
+  const [previewJobId, setPreviewJobId] = useState<string | null>(
+    restored.op === "organize" ? restored.previewJobId : null,
+  );
+
+  // Persist form + job state on every change.
+  useEffect(() => {
+    try {
+      const state: PersistedState = {
+        tabId,
+        op,
+        splitMode,
+        splitRanges,
+        imgFormat,
+        imgDpi,
+        compressLevel,
+        fileNames,
+        jobId: pendingJobId,
+        previewJobId,
+        dismissedJobId,
+        organizeAdjustments:
+          organizePages.length > 0
+            ? organizePages.map((p) => ({
+                index: p.index,
+                rotation: p.rotation,
+                deleted: p.deleted,
+              }))
+            : savedAdjustments,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Storage unavailable (private mode / cleared): the server-side
+      // latest-job recovery below is the fallback.
+    }
+  }, [
+    tabId, op, splitMode, splitRanges, imgFormat, imgDpi, compressLevel,
+    fileNames, pendingJobId, previewJobId, dismissedJobId, organizePages,
+    savedAdjustments,
+  ]);
 
   // Prepared download file (fetched on completion so the save tap can act
   // synchronously inside the user gesture, same as yt-dlp/ffmpeg spaces).
@@ -137,64 +289,213 @@ export function App() {
     queryKey: ["job", pendingJobId],
     queryFn: () => api.getJob({ jobId: pendingJobId ?? "" }),
     enabled: pendingJobId !== null,
+    // Poll until a terminal state; this resumes automatically after a
+    // reload because pendingJobId is restored from localStorage.
     refetchInterval: (query) =>
-      query.state.data?.status === "processing" || query.state.data?.status === "uploading"
-        ? 2000
-        : false,
+      query.state.data?.status === "completed" || query.state.data?.status === "failed"
+        ? false
+        : 2000,
+    refetchOnWindowFocus: true,
   });
   const jobData = pendingJobId !== null ? job.data : undefined;
+  const refetchJob = job.refetch;
 
   const previewJob = useQuery({
     queryKey: ["preview-job", previewJobId],
     queryFn: () => api.getJob({ jobId: previewJobId ?? "" }),
     enabled: previewJobId !== null,
     refetchInterval: (query) =>
-      query.state.data?.status === "processing" || query.state.data?.status === "uploading"
-        ? 2000
-        : false,
+      query.state.data?.status === "completed" || query.state.data?.status === "failed"
+        ? false
+        : 2000,
+    refetchOnWindowFocus: true,
   });
+  const refetchPreview = previewJob.refetch;
+
+  // Returning from another app: timers may have been throttled while
+  // away, so refresh job state immediately when the page is visible.
+  useEffect(() => {
+    if (pendingJobId === null && previewJobId === null) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (pendingJobId !== null) void refetchJob();
+      if (previewJobId !== null) void refetchPreview();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [pendingJobId, previewJobId, refetchJob, refetchPreview]);
+
+  // Apply restored/adopted job params to the form options (password is
+  // never sent back by the server, so it stays blank after a reload).
+  function applyJobParams(paramsJson: string) {
+    try {
+      const params = JSON.parse(paramsJson) as Record<string, unknown>;
+      if (params.mode === "each" || params.mode === "extract") {
+        setSplitMode(params.mode);
+      }
+      if (typeof params.ranges === "string") setSplitRanges(params.ranges);
+      if (params.format === "png" || params.format === "jpg") setImgFormat(params.format);
+      if (params.dpi === 150 || params.dpi === 300) {
+        setImgDpi(String(params.dpi) as ImgDpi);
+      }
+      if (
+        params.level === "light" ||
+        params.level === "medium" ||
+        params.level === "extreme"
+      ) {
+        setCompressLevel(params.level);
+      }
+      if (Array.isArray(params.order)) {
+        const rotations =
+          params.rotations && typeof params.rotations === "object"
+            ? (params.rotations as Record<string, unknown>)
+            : {};
+        setSavedAdjustments(
+          params.order
+            .filter((n): n is number => typeof n === "number")
+            .map((index) => ({
+              index,
+              rotation: typeof rotations[index] === "number" ? rotations[index] : 0,
+              deleted: false,
+            })),
+        );
+      }
+    } catch {
+      // Unparseable params: keep the restored form as-is.
+    }
+  }
+
+  // Server-side recovery: no persisted job id (storage cleared, new
+  // device, or the page died before createJob returned) — adopt the
+  // most recent job and rebuild the form around it.
+  const latestJob = useQuery({
+    queryKey: ["latestJob"],
+    queryFn: () => api.getLatestJob({}),
+    enabled: restored.jobId === null && restored.previewJobId === null,
+    staleTime: Infinity,
+    retry: false,
+  });
+  useEffect(() => {
+    const recovered = latestJob.data?.job;
+    if (!recovered || adoptedLatestRef.current || interactedRef.current) return;
+    if (recovered.jobId === dismissedJobId) return;
+    if (!ALL_OPS.includes(recovered.op as Op)) return;
+    adoptedLatestRef.current = true;
+    const recoveredOp = recovered.op as Op;
+    setTabId(tabIdForOp(recoveredOp));
+    setOp(recoveredOp);
+    applyJobParams(recovered.paramsJson);
+    setFileNames(recovered.inputNames);
+    setPendingJobId(recovered.jobId);
+    setPhase(
+      recovered.status === "completed"
+        ? "done"
+        : recovered.status === "failed"
+          ? "error"
+          : "processing",
+    );
+    if (recovered.status === "failed") setError(recovered.message || "處理失敗");
+    // applyJobParams only calls stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestJob.data, dismissedJobId]);
+
+  // A restored job id alone is enough to rebuild the form from the
+  // server's copy of the job (once per job, never overwriting input).
+  useEffect(() => {
+    if (!jobData || pendingJobId === null || syncedJobRef.current === pendingJobId) return;
+    syncedJobRef.current = pendingJobId;
+    if (interactedRef.current) return;
+    if (ALL_OPS.includes(jobData.op as Op)) {
+      setTabId(tabIdForOp(jobData.op as Op));
+      setOp(jobData.op as Op);
+    }
+    applyJobParams(jobData.paramsJson);
+    if (jobData.inputNames.length > 0) setFileNames(jobData.inputNames);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobData, pendingJobId]);
 
   useEffect(() => {
-    if (jobData?.status === "completed") setPhase("done");
-    if (jobData?.status === "failed") {
-      setPhase("error");
+    if (!jobData) return;
+    if (jobData.status === "completed") setPhase("done");
+    else if (jobData.status === "failed") {
+      // The finished file is deleted 15 minutes after completion. If the
+      // restored job is gone, drop it (remembered as dismissed) instead
+      // of resurrecting the same error on every load.
+      if (jobData.message.includes("找不到此作業") && pendingJobId !== null) {
+        setDismissedJobId(pendingJobId);
+        setPendingJobId(null);
+        setResult(null);
+        setPhase("idle");
+      } else {
+        setPhase("error");
+      }
       setError(jobData.message || "處理失敗");
+    } else {
+      // uploading / processing (possibly restored mid-flight): keep the
+      // progress UI up unless this page is actively uploading right now.
+      setPhase((prev) => (prev === "uploading" ? prev : "processing"));
     }
-  }, [jobData?.status, jobData?.message]);
+  }, [jobData, pendingJobId]);
 
   useEffect(() => {
     const data = previewJobId !== null ? previewJob.data : undefined;
-    if (!data) return;
+    if (!data || previewJobId === null) return;
     if (data.status === "completed" && data.resultText) {
+      if (appliedPreviewRef.current === previewJobId) return;
+      appliedPreviewRef.current = previewJobId;
       try {
         const parsed = JSON.parse(data.resultText) as {
           pages?: { index: number; thumb: string }[];
+          error?: string;
         };
-        setOrganizePages(
-          (parsed.pages ?? []).map((p) => ({
-            index: p.index, rotation: 0, deleted: false, thumb: p.thumb,
-          })),
-        );
+        if (parsed.error) throw new Error(parsed.error);
+        const thumbs = new Map((parsed.pages ?? []).map((p) => [p.index, p.thumb]));
+        // Re-apply the persisted order/rotation/deleted adjustments on
+        // top of the freshly fetched thumbnails.
+        if (savedAdjustments.length > 0) {
+          const adjusted = savedAdjustments
+            .filter((a) => thumbs.has(a.index))
+            .map((a) => ({ ...a, thumb: thumbs.get(a.index) ?? "" }));
+          const seen = new Set(adjusted.map((a) => a.index));
+          const rest = (parsed.pages ?? [])
+            .filter((p) => !seen.has(p.index))
+            .map((p) => ({ index: p.index, rotation: 0, deleted: true, thumb: p.thumb }));
+          setOrganizePages([...adjusted, ...rest]);
+        } else {
+          setOrganizePages(
+            (parsed.pages ?? []).map((p) => ({
+              index: p.index, rotation: 0, deleted: false, thumb: p.thumb,
+            })),
+          );
+        }
         setPreviewState("ready");
-      } catch {
+      } catch (e) {
         setPreviewState("error");
-        setError("預覽解析失敗，請重新選擇檔案");
+        setError(e instanceof Error ? e.message : "預覽解析失敗，請重新選擇檔案");
+        setPreviewJobId(null);
+        setSavedAdjustments([]);
       }
-      setPreviewJobId(null);
-    } else if (data.status === "failed") {
+    } else if (data.status === "failed" && previewState === "loading") {
       setPreviewState("error");
-      setError(data.message || "預覽失敗");
+      setError(data.message || "預覽失敗，請重新選擇檔案");
       setPreviewJobId(null);
+      setSavedAdjustments([]);
     }
-  }, [previewJob.data, previewJobId]);
+  }, [previewJob.data, previewJobId, previewState, savedAdjustments]);
 
+  const startedAtMs = jobData?.startedAtMs ?? null;
   useEffect(() => {
     if (phase !== "processing") return;
-    setElapsed(0);
-    const started = Date.now();
-    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    const started = startedAtMs ?? Date.now();
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, startedAtMs]);
 
   const completed = phase === "done" || jobData?.status === "completed";
   const downloadUrl = result?.downloadUrl ?? jobData?.downloadUrl ?? null;
@@ -230,11 +531,31 @@ export function App() {
   }, [downloadUrl, downloadFilename, downloadSize]);
 
   function resetResult() {
+    if (pendingJobId) setDismissedJobId(pendingJobId);
     setResult(null);
     setPendingJobId(null);
     setPhase("idle");
     setError("");
     setCopied(false);
+  }
+
+  function clearJobState() {
+    interactedRef.current = true;
+    resetResult();
+    setFileNames([]);
+  }
+
+  function clearPreview() {
+    interactedRef.current = true;
+    setOrganizePages([]);
+    setSavedAdjustments([]);
+    setPreviewState("idle");
+    setPreviewJobId(null);
+    appliedPreviewRef.current = null;
+    setFiles([]);
+    setFileNames([]);
+    setError("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   function selectTab(nextTabId: string) {
@@ -244,11 +565,15 @@ export function App() {
   }
 
   function selectOp(nextOp: Op) {
+    interactedRef.current = true;
     setOp(nextOp);
     setFiles([]);
+    setFileNames([]);
     setOrganizePages([]);
+    setSavedAdjustments([]);
     setPreviewState("idle");
     setPreviewJobId(null);
+    appliedPreviewRef.current = null;
     setPassword("");
     resetResult();
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -260,12 +585,17 @@ export function App() {
     params: Record<string, unknown>,
     onProgress: (pct: number) => void,
     onUploaded?: () => void,
+    onJobCreated?: (jobId: string) => void,
   ): Promise<TaskResult> {
     const { jobId } = await api.createJob({
       op: runOp,
       paramsJson: JSON.stringify(params),
       files: runFiles.map((f) => ({ name: f.name, size: f.size })),
     });
+    // Persist the job id immediately: if the page reloads or the app is
+    // switched away mid-upload/processing, the restored page resumes
+    // polling this job instead of showing a blank form.
+    onJobCreated?.(jobId);
     const totalBytes = runFiles.reduce((sum, f) => sum + f.size, 0);
     let sentBytes = 0;
     const chunksPerFile: number[] = [];
@@ -288,14 +618,24 @@ export function App() {
 
   const runMutation = useMutation({
     mutationFn: async (input: { runOp: Op; runFiles: File[]; params: Record<string, unknown> }) => {
-      const data = await uploadAndRun(input.runOp, input.runFiles, input.params, setUploadPct, () =>
-        setPhase("processing"),
+      const data = await uploadAndRun(
+        input.runOp,
+        input.runFiles,
+        input.params,
+        setUploadPct,
+        () => setPhase("processing"),
+        (jobId) => {
+          setPendingJobId(jobId);
+          setDismissedJobId(null);
+        },
       );
       return data;
     },
     onSuccess: (data) => {
-      if (data.ok && data.pending && data.jobId) {
-        setPendingJobId(data.jobId);
+      // Keep the job id whether pending or already finished, so a reload
+      // re-polls getJob and the download button / text result survives.
+      if (data.jobId) setPendingJobId(data.jobId);
+      if (data.ok && data.pending) {
         setPhase("processing");
         setError("");
       } else if (data.ok) {
@@ -314,10 +654,14 @@ export function App() {
   });
 
   const previewMutation = useMutation({
-    mutationFn: async (file: File) => uploadAndRun("preview", [file], {}, () => {}),
+    mutationFn: async (file: File) =>
+      uploadAndRun("preview", [file], {}, () => {}, undefined, (jobId) =>
+        setPreviewJobId(jobId),
+      ),
     onSuccess: (data) => {
-      if (data.ok && data.pending && data.jobId) {
-        setPreviewJobId(data.jobId);
+      if (data.jobId) setPreviewJobId(data.jobId);
+      if (data.ok && data.pending) {
+        // Polling via previewJob; previewState stays "loading".
       } else if (data.ok && data.resultText) {
         try {
           const parsed = JSON.parse(data.resultText) as {
@@ -325,6 +669,7 @@ export function App() {
             error?: string;
           };
           if (parsed.error) throw new Error(parsed.error);
+          if (data.jobId) appliedPreviewRef.current = data.jobId;
           setOrganizePages(
             (parsed.pages ?? []).map((p) => ({
               index: p.index, rotation: 0, deleted: false, thumb: p.thumb,
@@ -334,32 +679,41 @@ export function App() {
         } catch (e) {
           setPreviewState("error");
           setError(e instanceof Error ? e.message : "預覽失敗");
+          setPreviewJobId(null);
         }
       } else {
         setPreviewState("error");
         setError(data.error ?? "預覽失敗");
+        setPreviewJobId(null);
       }
     },
     onError: (mutationError) => {
       setPreviewState("error");
       setError(mutationError instanceof Error ? mutationError.message : "預覽失敗");
+      setPreviewJobId(null);
     },
   });
 
   function pickFiles(picked: File[]) {
     if (picked.length === 0) return;
+    interactedRef.current = true;
     const chosen = opDef.multiple ? picked : picked.slice(0, 1);
     const total = chosen.reduce((sum, f) => sum + f.size, 0);
     resetResult();
     if (total > MAX_UPLOAD_BYTES) {
       setError(`檔案總大小 ${formatSize(total)}，超過上限 128MB`);
       setFiles([]);
+      setFileNames([]);
       return;
     }
+    setFileNames(chosen.map((f) => f.name));
     if (op === "organize") {
       const file = chosen[0]!;
       setFiles(chosen);
       setOrganizePages([]);
+      setSavedAdjustments([]);
+      setPreviewJobId(null);
+      appliedPreviewRef.current = null;
       setPreviewState("loading");
       previewMutation.mutate(file);
       return;
@@ -417,6 +771,7 @@ export function App() {
   }
 
   function handleRun() {
+    interactedRef.current = true;
     if (files.length === 0) {
       setError("請先選擇檔案");
       return;
@@ -522,7 +877,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-[var(--bg)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <main className="mx-auto max-w-[640px] px-3 pt-4 pb-10">
+      <main className="mx-auto max-w-[640px] px-3 pt-4 pb-28">
         <p className="text-center text-sm text-[var(--dim)]">
           檔案 15 分鐘後自動刪除，不留備份；不用交給可能偷偷備份的第三方網站。
         </p>
@@ -586,7 +941,7 @@ export function App() {
                   aria-label="拆分模式"
                   className={fieldClass}
                   value={splitMode}
-                  onChange={(e) => setSplitMode(e.target.value as "extract" | "each")}
+                  onChange={(e) => { interactedRef.current = true; setSplitMode(e.target.value as SplitMode); }}
                 >
                   <option value="extract">提取指定頁碼</option>
                   <option value="each">每頁拆成獨立 PDF（zip）</option>
@@ -603,7 +958,7 @@ export function App() {
                     inputMode="text"
                     placeholder="1-3, 5, 8-10"
                     value={splitRanges}
-                    onChange={(e) => setSplitRanges(e.target.value)}
+                    onChange={(e) => { interactedRef.current = true; setSplitRanges(e.target.value); }}
                   />
                 </div>
               )}
@@ -618,7 +973,7 @@ export function App() {
                   aria-label="圖片格式"
                   className={fieldClass}
                   value={imgFormat}
-                  onChange={(e) => setImgFormat(e.target.value as "png" | "jpg")}
+                  onChange={(e) => { interactedRef.current = true; setImgFormat(e.target.value as ImgFormat); }}
                 >
                   <option value="png">PNG</option>
                   <option value="jpg">JPG</option>
@@ -631,7 +986,7 @@ export function App() {
                   aria-label="解析度 DPI"
                   className={fieldClass}
                   value={imgDpi}
-                  onChange={(e) => setImgDpi(e.target.value as "150" | "300")}
+                  onChange={(e) => { interactedRef.current = true; setImgDpi(e.target.value as ImgDpi); }}
                 >
                   <option value="150">150（一般）</option>
                   <option value="300">300（高畫質）</option>
@@ -647,7 +1002,7 @@ export function App() {
                 aria-label="壓縮等級"
                 className={fieldClass}
                 value={compressLevel}
-                onChange={(e) => setCompressLevel(e.target.value as "light" | "medium" | "extreme")}
+                onChange={(e) => { interactedRef.current = true; setCompressLevel(e.target.value as CompressLevel); }}
               >
                 <option value="light">輕度（高畫質 150 DPI）</option>
                 <option value="medium">中度（推薦 110 DPI）</option>
@@ -739,6 +1094,11 @@ export function App() {
                 {files.map((f) => `${f.name}（${formatSize(f.size)}）`).join("、")}
               </span>
             )}
+            {files.length === 0 && fileNames.length > 0 && (pendingJobId !== null || previewJobId !== null) && (
+              <span className="mt-1 block text-sm break-all text-[var(--dim)]">
+                上次檔案：{fileNames.join("、")}（重新處理請重新選擇）
+              </span>
+            )}
             <span className="mt-1 block text-xs text-[var(--faint)]">總上限 128MB</span>
           </button>
           <input
@@ -823,6 +1183,26 @@ export function App() {
                 </>
               )}
             </div>
+          )}
+
+          {/* 清除任務狀態：恢復的任務卡住、失敗或不想等時，回到乾淨表單重試 */}
+          {(pendingJobId !== null || result !== null) && (
+            <button
+              type="button"
+              onClick={clearJobState}
+              className="mt-4 block w-full p-2 text-center text-sm text-[var(--dim)] underline"
+            >
+              清除此任務狀態，重新開始
+            </button>
+          )}
+          {op === "organize" && previewJobId !== null && pendingJobId === null && (
+            <button
+              type="button"
+              onClick={clearPreview}
+              className="mt-2 block w-full p-2 text-center text-sm text-[var(--dim)] underline"
+            >
+              清除頁面預覽，重新選擇檔案
+            </button>
           )}
         </section>
       </main>

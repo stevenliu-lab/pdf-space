@@ -16,9 +16,16 @@
 // Uploaded inputs, finished outputs and job rows are deleted 15 minutes
 // after the job last changed state (cleanupExpired, scheduled every
 // 5 minutes, plus opportunistic cleanup on createJob/getJob).
+//
+// Screen-state recovery: the client persists its job id + form options
+// (localStorage) and resumes polling after a reload / app switch. When
+// that local state is gone, getLatestJob (owner-only) hands back the
+// most recent job so the page can re-attach. Jobs that stop reporting
+// progress are marked failed (not silently deleted) so a restored page
+// shows a retryable error instead of spinning forever.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, eq, lt } from "drizzle-orm";
+import { and, asc, desc, eq, lt, ne, or } from "drizzle-orm";
 import { privileged } from "@space/privileged";
 import * as schema from "./schema";
 
@@ -41,6 +48,16 @@ const SINGLE_FILE_OPS: ReadonlySet<Op> = new Set([
 
 const MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
 const RETENTION_MS = 15 * 60 * 1000;
+// Stuck-job thresholds (no updatedAt movement): an upload appends a chunk
+// every couple of MB, so 3 minutes of silence means the page died
+// mid-upload. Direct (in-request) processing finishes or dies within the
+// request limit and never reports progress, so progress 0 for 5 minutes
+// is dead. The background-agent path only reports at start and while
+// returning chunks, so a long OCR/Office job can be silent legitimately —
+// give it 20 minutes before calling it stuck.
+const STALE_UPLOADING_MS = 3 * 60 * 1000;
+const STALE_DIRECT_MS = 5 * 60 * 1000;
+const STALE_PROCESSING_MS = 20 * 60 * 1000;
 // Inputs up to this total size run in the privileged handler; the base64
 // round trip (inputs + output) stays under the daemon's truncation limit.
 const DIRECT_MAX_INPUT_BYTES = 6_000_000;
@@ -84,21 +101,133 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 type Job = typeof schema.jobs.$inferSelect;
 
+function inputBlobKeys(job: Job): string[] {
+  if (!job.inputBlobKeysJson) return [];
+  try {
+    const parsed = JSON.parse(job.inputBlobKeysJson) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// Mark a stuck job failed and drop its inputs/chunks, but keep the row:
+// a page that persisted this job id must see "failed, retry" rather than
+// the job silently vanishing. The row itself expires 15 minutes later.
+async function markStaleFailed(ctx: Ctx, job: Job, message: string) {
+  const db = ctx.db<typeof schema>();
+  for (const key of inputBlobKeys(job)) await ctx.blobs.delete(key).catch(() => {});
+  await db.batch([
+    db
+      .update(schema.jobs)
+      .set({ status: "failed", message, inputBlobKeysJson: null, updatedAt: new Date() })
+      .where(eq(schema.jobs.id, job.id)),
+    db.delete(schema.jobChunks).where(eq(schema.jobChunks.jobId, job.id)),
+  ]);
+}
+
 async function cleanupExpiredJobs(ctx: Ctx): Promise<number> {
   const db = ctx.db<typeof schema>();
-  const cutoff = new Date(Date.now() - RETENTION_MS);
-  const expired = await db.select().from(schema.jobs).where(lt(schema.jobs.updatedAt, cutoff));
+  const now = Date.now();
+  let changed = 0;
+  // 1. Stuck jobs first: mark failed (retryable), never delete outright,
+  //    so restored pages learn what happened.
+  const active = await db
+    .select()
+    .from(schema.jobs)
+    .where(or(eq(schema.jobs.status, "uploading"), eq(schema.jobs.status, "processing")));
+  for (const job of active) {
+    const silentMs = now - job.updatedAt.getTime();
+    if (job.status === "uploading" && silentMs > STALE_UPLOADING_MS) {
+      await markStaleFailed(ctx, job, "上傳中斷，請重新選擇檔案再試一次");
+      changed++;
+    } else if (job.status === "processing" && job.progress === 0 && silentMs > STALE_DIRECT_MS) {
+      await markStaleFailed(ctx, job, "處理中斷或逾時，請重新上傳再試一次");
+      changed++;
+    } else if (job.status === "processing" && silentMs > STALE_PROCESSING_MS) {
+      await markStaleFailed(ctx, job, "處理中斷或逾時，請重新上傳再試一次");
+      changed++;
+    }
+  }
+  // 2. Terminal jobs expire 15 minutes after they finished/failed.
+  const cutoff = new Date(now - RETENTION_MS);
+  const expired = await db
+    .select()
+    .from(schema.jobs)
+    .where(
+      and(
+        or(eq(schema.jobs.status, "completed"), eq(schema.jobs.status, "failed")),
+        lt(schema.jobs.updatedAt, cutoff),
+      ),
+    );
   for (const job of expired) {
-    const inputKeys: string[] = job.inputBlobKeysJson
-      ? (JSON.parse(job.inputBlobKeysJson) as string[])
-      : [];
-    for (const key of inputKeys) await ctx.blobs.delete(key).catch(() => {});
+    for (const key of inputBlobKeys(job)) await ctx.blobs.delete(key).catch(() => {});
     if (job.blobKey) await ctx.blobs.delete(job.blobKey).catch(() => {});
     await db.delete(schema.jobChunks).where(eq(schema.jobChunks.jobId, job.id));
     await db.delete(schema.jobs).where(eq(schema.jobs.id, job.id));
+    changed++;
   }
-  if (expired.length > 0) ctx.invalidateQueries();
+  if (changed > 0) ctx.invalidateQueries();
   return expired.length;
+}
+
+// Params as stored may contain the protect/unlock password; never hand
+// it back to the client when restoring form state.
+function sanitizedParamsJson(job: Job): string {
+  try {
+    const parsed = JSON.parse(job.paramsJson) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object") {
+      const { password: _password, ...rest } = parsed;
+      return JSON.stringify(rest);
+    }
+  } catch {
+    // Fall through to empty params.
+  }
+  return "{}";
+}
+
+const jobSnapshotSchema = z.object({
+  jobId: z.string(),
+  op: z.string(),
+  paramsJson: z.string(),
+  inputNames: z.array(z.string()),
+  status: z.enum(["uploading", "processing", "completed", "failed"]),
+  progress: z.number(),
+  message: z.string(),
+  downloadUrl: z.string().nullable(),
+  filename: z.string().nullable(),
+  fileSize: z.number().nullable(),
+  resultText: z.string().nullable(),
+  startedAtMs: z.number(),
+});
+
+async function jobSnapshot(
+  ctx: Ctx,
+  job: Job,
+): Promise<z.infer<typeof jobSnapshotSchema>> {
+  let inputNames: string[] = [];
+  try {
+    const parsed = JSON.parse(job.inputNamesJson) as unknown;
+    if (Array.isArray(parsed)) {
+      inputNames = parsed.filter((n): n is string => typeof n === "string");
+    }
+  } catch {
+    inputNames = [];
+  }
+  return {
+    jobId: job.id,
+    op: job.op,
+    paramsJson: sanitizedParamsJson(job),
+    inputNames,
+    status: job.status,
+    progress: job.progress,
+    message: job.message,
+    downloadUrl: job.blobKey ? await ctx.blobs.getUrl(job.blobKey) : null,
+    filename: job.filename,
+    fileSize: job.fileSize,
+    resultText: job.resultText,
+    startedAtMs: job.createdAt.getTime(),
+  };
 }
 
 async function failJob(ctx: Ctx, jobId: string, error: string) {
@@ -460,18 +589,13 @@ export const Actions = {
   }),
 
   getJob: defineAction({
-    description: "查詢作業的狀態、進度與訊息；完成時附上成品下載連結與文字結果。",
+    description:
+      "查詢作業的狀態、進度與訊息；完成時附上成品下載連結與文字結果，並附操作、參數（不含密碼）與檔名供頁面重載後恢復表單。",
     request: z.object({ jobId: z.string().min(1).max(64) }),
-    response: z.object({
-      status: z.enum(["uploading", "processing", "completed", "failed"]),
-      progress: z.number(),
-      message: z.string(),
-      downloadUrl: z.string().nullable(),
-      filename: z.string().nullable(),
-      fileSize: z.number().nullable(),
-      resultText: z.string().nullable(),
-    }),
-    async handler(ctx, args) {
+    response: jobSnapshotSchema,
+    async handler(ctx, args): Promise<z.infer<typeof jobSnapshotSchema>> {
+      // Cleanup first: it may mark this very job failed for being stuck,
+      // and the polling page should see that immediately.
       await cleanupExpiredJobs(ctx);
       const [job] = await ctx
         .db<typeof schema>()
@@ -480,20 +604,37 @@ export const Actions = {
         .where(eq(schema.jobs.id, args.jobId));
       if (!job) {
         return {
+          jobId: args.jobId, op: "", paramsJson: "{}", inputNames: [],
           status: "failed" as const, progress: 0,
           message: "找不到此作業，或檔案已超過 15 分鐘自動刪除",
           downloadUrl: null, filename: null, fileSize: null, resultText: null,
+          startedAtMs: Date.now(),
         };
       }
-      return {
-        status: job.status,
-        progress: job.progress,
-        message: job.message,
-        downloadUrl: job.blobKey ? await ctx.blobs.getUrl(job.blobKey) : null,
-        filename: job.filename,
-        fileSize: job.fileSize,
-        resultText: job.resultText,
-      };
+      return jobSnapshot(ctx, job);
+    },
+  }),
+
+  getLatestJob: defineAction({
+    description:
+      "回傳最近一個 PDF 作業（操作、參數、檔名、狀態、完成檔案連結），讓遺失本地狀態的頁面接回任務；只回給空間擁有者。",
+    request: z.object({}),
+    response: z.object({ job: jobSnapshotSchema.nullable() }),
+    async handler(ctx) {
+      // The latest job reveals what was processed and hands out the
+      // finished file, so it is owner-only. Guests of a shared copy
+      // still recover their own state from their browser storage.
+      if (!ctx.viewer?.isOwner) return { job: null };
+      await cleanupExpiredJobs(ctx);
+      const [job] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.jobs)
+        .where(ne(schema.jobs.op, "preview"))
+        .orderBy(desc(schema.jobs.createdAt))
+        .limit(1);
+      if (!job) return { job: null };
+      return { job: await jobSnapshot(ctx, job) };
     },
   }),
 
@@ -627,7 +768,8 @@ export const Actions = {
   }),
 
   cleanupExpired: defineAction({
-    description: "刪除超過 15 分鐘未更新的作業，包含上傳檔、成品與紀錄（排程每 5 分鐘自動執行）。",
+    description:
+      "清理作業：卡死無進度的標記失敗可重試，完成/失敗超過 15 分鐘的刪除上傳檔、成品與紀錄（排程每 5 分鐘自動執行）。",
     request: z.object({}),
     response: z.object({ deleted: z.number() }),
     async handler(ctx) {
