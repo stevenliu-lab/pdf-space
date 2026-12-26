@@ -9,6 +9,12 @@
 // 再回來都會恢復並繼續輪詢，完成後下載按鈕還在。localStorage 被清
 // 掉時，改向伺服器問最近一個任務（getLatestJob，只回給空間擁有者）
 // 接回來。卡死無進度的任務由伺服器標記失敗，這裡顯示錯誤可重試。
+//
+// 暫存即刪：存檔成功（分享完成/瀏覽器下載）或複製文字成功後，立刻
+// 呼叫 deleteJob 刪掉伺服器上的成品與任務紀錄，不等 15 分鐘；切換
+// 功能、重選檔案、清除任務等放棄動作也一樣刪。沒下載的結果才靠
+// 伺服器 15 分鐘清理備援。刪除後畫面保留本機副本（已抓到瀏覽器
+// 記憶體的檔案與文字），重載頁面就無法再下載。
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -218,6 +224,11 @@ export function App() {
   const adoptedLatestRef = useRef(false);
   const syncedJobRef = useRef<string | null>(null);
   const appliedPreviewRef = useRef<string | null>(null);
+  // Job ids already sent to deleteJob, so save/copy/abandon paths never
+  // delete the same job twice.
+  const claimedJobIdsRef = useRef<Set<string>>(new Set());
+  const [tempDeleted, setTempDeleted] = useState(false);
+  const [saveFetchFailed, setSaveFetchFailed] = useState(false);
 
   // Options (password is deliberately never persisted)
   const [splitMode, setSplitMode] = useState<SplitMode>(restored.splitMode);
@@ -422,9 +433,10 @@ export function App() {
     if (!jobData) return;
     if (jobData.status === "completed") setPhase("done");
     else if (jobData.status === "failed") {
-      // The finished file is deleted 15 minutes after completion. If the
-      // restored job is gone, drop it (remembered as dismissed) instead
-      // of resurrecting the same error on every load.
+      // The finished file is deleted right after download (or 15
+      // minutes after completion if never downloaded). If the restored
+      // job is gone, drop it (remembered as dismissed) instead of
+      // resurrecting the same error on every load.
       if (jobData.message.includes("找不到此作業") && pendingJobId !== null) {
         setDismissedJobId(pendingJobId);
         setPendingJobId(null);
@@ -530,13 +542,61 @@ export function App() {
     return () => controller.abort();
   }, [downloadUrl, downloadFilename, downloadSize]);
 
+  // Fire-and-forget server-side deletion for abandoned jobs (switching
+  // op, picking new files, clearing state). A job still processing is
+  // only flagged by the server and discarded when it finishes.
+  function deleteJobQuietly(jobId: string | null) {
+    if (!jobId || claimedJobIdsRef.current.has(jobId)) return;
+    claimedJobIdsRef.current.add(jobId);
+    api.deleteJob({ jobId }).catch(() => {
+      // The 15-minute server sweep is the fallback.
+    });
+  }
+
+  // The user just took the result (saved the file / copied the text):
+  // delete the server-side temporary copy right away. The on-screen
+  // result stays usable from browser memory, so snapshot it locally
+  // before dropping the job id that feeds it.
+  async function claimDelete() {
+    const jobId = pendingJobId ?? result?.jobId ?? null;
+    if (!jobId || claimedJobIdsRef.current.has(jobId)) return;
+    claimedJobIdsRef.current.add(jobId);
+    if (!result && jobData) {
+      setResult({
+        ok: true,
+        pending: false,
+        jobId,
+        error: null,
+        downloadUrl: jobData.downloadUrl,
+        filename: jobData.filename,
+        fileSize: jobData.fileSize,
+        resultText: jobData.resultText,
+        message: jobData.message,
+      });
+    }
+    try {
+      await api.deleteJob({ jobId });
+      setTempDeleted(true);
+      setDismissedJobId(jobId);
+      setPendingJobId(null);
+    } catch {
+      claimedJobIdsRef.current.delete(jobId);
+      setError("已儲存，但伺服器暫存刪除失敗，將於 15 分鐘後自動刪除");
+    }
+  }
+
   function resetResult() {
+    // Abandoning a job deletes its server-side temporary copy now,
+    // instead of leaving it for the 15-minute sweep.
+    deleteJobQuietly(pendingJobId ?? result?.jobId ?? null);
     if (pendingJobId) setDismissedJobId(pendingJobId);
     setResult(null);
     setPendingJobId(null);
     setPhase("idle");
     setError("");
     setCopied(false);
+    setTempDeleted(false);
+    setSaveFetchFailed(false);
   }
 
   function clearJobState() {
@@ -547,6 +607,7 @@ export function App() {
 
   function clearPreview() {
     interactedRef.current = true;
+    deleteJobQuietly(previewJobId);
     setOrganizePages([]);
     setSavedAdjustments([]);
     setPreviewState("idle");
@@ -566,6 +627,7 @@ export function App() {
 
   function selectOp(nextOp: Op) {
     interactedRef.current = true;
+    deleteJobQuietly(previewJobId);
     setOp(nextOp);
     setFiles([]);
     setFileNames([]);
@@ -709,6 +771,7 @@ export function App() {
     setFileNames(chosen.map((f) => f.name));
     if (op === "organize") {
       const file = chosen[0]!;
+      deleteJobQuietly(previewJobId);
       setFiles(chosen);
       setOrganizePages([]);
       setSavedAdjustments([]);
@@ -786,9 +849,19 @@ export function App() {
     }
     const params = buildParams();
     if (!params) return;
+    // Re-running abandons the previous result; submitting an organize
+    // job also makes the thumbnail preview job disposable. Delete both
+    // server-side copies now (thumbnails stay on screen from memory).
+    deleteJobQuietly(pendingJobId ?? result?.jobId ?? null);
+    if (op === "organize" && previewJobId) {
+      deleteJobQuietly(previewJobId);
+      setPreviewJobId(null);
+    }
     setError("");
     setResult(null);
     setPendingJobId(null);
+    setTempDeleted(false);
+    setSaveFetchFailed(false);
     setUploadPct(0);
     setPhase("uploading");
     runMutation.mutate({ runOp: op, runFiles: files, params });
@@ -820,17 +893,44 @@ export function App() {
     setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
   }
 
-  function handleSave() {
-    if (!preparedFile) return;
-    const touch = window.matchMedia("(pointer: coarse)").matches;
-    if (touch && typeof navigator.canShare === "function" && navigator.canShare({ files: [preparedFile] })) {
-      navigator.share({ files: [preparedFile], title: preparedFile.name }).catch((shareError: unknown) => {
-        if (shareError instanceof Error && shareError.name === "AbortError") return;
-        anchorDownload(preparedFile);
-      });
-    } else {
-      anchorDownload(preparedFile);
+  async function handleSave() {
+    let file = preparedFile;
+    if (!file) {
+      // Large outputs are not prefetched into memory; fetch on tap so
+      // the bytes are fully in hand before the server copy is deleted.
+      if (!downloadUrl) return;
+      setPrepareState("loading");
+      try {
+        const res = await fetch(downloadUrl);
+        if (!res.ok) throw new Error("fetch failed");
+        const blob = await res.blob();
+        file = new File([blob], downloadFilename ?? "result", {
+          type: blob.type || "application/octet-stream",
+        });
+        setPreparedFile(file);
+        setPrepareState("ready");
+      } catch {
+        setPrepareState("failed");
+        setSaveFetchFailed(true);
+        setError("檔案準備失敗，請用下方直接下載");
+        return;
+      }
     }
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    if (touch && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: file.name });
+      } catch (shareError) {
+        // User cancelled the share sheet: nothing was taken, keep the
+        // server copy so they can save again.
+        if (shareError instanceof Error && shareError.name === "AbortError") return;
+        anchorDownload(file);
+      }
+    } else {
+      anchorDownload(file);
+    }
+    // Saved: delete the server-side temporary copy immediately.
+    void claimDelete();
   }
 
   async function handleCopy() {
@@ -839,6 +939,12 @@ export function App() {
       await navigator.clipboard.writeText(resultText);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
+      // Text taken: delete the server-side temporary copy — unless a
+      // result file exists that is not in browser memory yet (large
+      // output not prefetched, or prefetch failed). Deleting then
+      // would break the save button; the save path deletes instead,
+      // and the 15-minute sweep covers never saving.
+      if (!downloadUrl || preparedFile) void claimDelete();
     } catch {
       setError("複製失敗，請長按文字手動複製");
     }
@@ -879,7 +985,7 @@ export function App() {
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <main className="mx-auto max-w-[640px] px-3 pt-4 pb-28">
         <p className="text-center text-sm text-[var(--dim)]">
-          檔案 15 分鐘後自動刪除，不留備份；不用交給可能偷偷備份的第三方網站。
+          儲存完成後立刻刪除暫存，不留備份；沒儲存的檔案 15 分鐘後也會自動刪除。不用交給可能偷偷備份的第三方網站。
         </p>
         <p className="mt-1 text-center text-xs text-[var(--faint)]" role="status">
           {healthText}
@@ -1154,13 +1260,18 @@ export function App() {
                   >
                     {copied ? "已複製" : "一鍵複製文字"}
                   </button>
+                  {tempDeleted && !downloadUrl && (
+                    <p className="mt-2 text-center text-xs text-[var(--faint)]" role="status">
+                      已複製，伺服器暫存已立刻刪除
+                    </p>
+                  )}
                 </>
               )}
               {downloadUrl && downloadFilename && (
                 <>
                   <button
                     type="button"
-                    onClick={handleSave}
+                    onClick={() => void handleSave()}
                     disabled={prepareState === "loading"}
                     className="mt-2 w-full rounded-[10px] bg-[var(--accent)] px-4 py-4 text-lg font-extrabold text-[var(--on-accent)] disabled:bg-[var(--disabled)]"
                   >
@@ -1168,17 +1279,25 @@ export function App() {
                       ? "準備檔案中…"
                       : `儲存檔案：${downloadFilename}${downloadSize ? `（${formatSize(downloadSize)}）` : ""}`}
                   </button>
-                  {(prepareState === "failed" || (downloadSize !== null && downloadSize > 64 * 1024 * 1024)) && (
+                  {saveFetchFailed && !tempDeleted && (
                     <a
                       href={downloadUrl}
                       download={downloadFilename}
+                      onClick={() => {
+                        // Direct browser download: give it a head start
+                        // before deleting the server copy, so the
+                        // in-flight download is not cut off.
+                        setTimeout(() => void claimDelete(), 20_000);
+                      }}
                       className="mt-2 block text-center text-sm font-bold text-[var(--accent)] underline"
                     >
                       直接下載 {downloadFilename}
                     </a>
                   )}
-                  <p className="mt-2 text-center text-xs text-[var(--faint)]">
-                    15 分鐘後自動刪除，請及時儲存
+                  <p className="mt-2 text-center text-xs text-[var(--faint)]" role="status">
+                    {tempDeleted
+                      ? "已儲存，伺服器暫存已立刻刪除；重載頁面後無法再下載"
+                      : "儲存後立刻刪除伺服器暫存；沒儲存也會在 15 分鐘後自動刪除"}
                   </p>
                 </>
               )}

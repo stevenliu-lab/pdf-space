@@ -13,9 +13,15 @@
 // and delivers the finished file back in chunks — the same pattern as
 // the ffmpeg 轉碼器 / yt-dlp 下載器 spaces.
 //
-// Uploaded inputs, finished outputs and job rows are deleted 15 minutes
-// after the job last changed state (cleanupExpired, scheduled every
-// 5 minutes, plus opportunistic cleanup on createJob/getJob).
+// Temporary storage is deleted as soon as the user takes the result:
+// the client calls deleteJob right after a successful save/copy (or
+// when abandoning a finished job), which removes the output blob, any
+// leftover input blobs/chunks and the row at once. Deleting a job that
+// is still uploading/processing only sets deleteAfterComplete, and the
+// completion path then discards everything instead of storing it. The
+// 15-minute sweep (cleanupExpired, scheduled every 5 minutes, plus
+// opportunistic cleanup on createJob/getJob) remains only as a
+// fallback for results nobody ever downloads.
 //
 // Screen-state recovery: the client persists its job id + form options
 // (localStorage) and resumes polling after a reload / app switch. When
@@ -111,10 +117,29 @@ function inputBlobKeys(job: Job): string[] {
   }
 }
 
+// Remove everything a job left behind: input blobs, output blob,
+// upload/output chunks and the row itself.
+async function deleteJobArtifacts(ctx: Ctx, job: Job) {
+  const db = ctx.db<typeof schema>();
+  for (const key of inputBlobKeys(job)) await ctx.blobs.delete(key).catch(() => {});
+  if (job.blobKey) await ctx.blobs.delete(job.blobKey).catch(() => {});
+  await db.batch([
+    db.delete(schema.jobChunks).where(eq(schema.jobChunks.jobId, job.id)),
+    db.delete(schema.jobs).where(eq(schema.jobs.id, job.id)),
+  ]);
+  ctx.invalidateQueries();
+}
+
 // Mark a stuck job failed and drop its inputs/chunks, but keep the row:
 // a page that persisted this job id must see "failed, retry" rather than
 // the job silently vanishing. The row itself expires 15 minutes later.
+// A job the user already abandoned (deleteAfterComplete) is removed
+// outright instead — nobody is coming back for its error message.
 async function markStaleFailed(ctx: Ctx, job: Job, message: string) {
+  if (job.deleteAfterComplete) {
+    await deleteJobArtifacts(ctx, job);
+    return;
+  }
   const db = ctx.db<typeof schema>();
   for (const key of inputBlobKeys(job)) await ctx.blobs.delete(key).catch(() => {});
   await db.batch([
@@ -149,7 +174,10 @@ async function cleanupExpiredJobs(ctx: Ctx): Promise<number> {
       changed++;
     }
   }
-  // 2. Terminal jobs expire 15 minutes after they finished/failed.
+  // 2. Terminal jobs the user already took/abandoned are deleted at
+  //    once (the completion path normally beats this sweep to it);
+  //    the rest expire 15 minutes after they finished/failed, as a
+  //    fallback for results nobody downloads.
   const cutoff = new Date(now - RETENTION_MS);
   const expired = await db
     .select()
@@ -157,14 +185,14 @@ async function cleanupExpiredJobs(ctx: Ctx): Promise<number> {
     .where(
       and(
         or(eq(schema.jobs.status, "completed"), eq(schema.jobs.status, "failed")),
-        lt(schema.jobs.updatedAt, cutoff),
+        or(
+          eq(schema.jobs.deleteAfterComplete, true),
+          lt(schema.jobs.updatedAt, cutoff),
+        ),
       ),
     );
   for (const job of expired) {
-    for (const key of inputBlobKeys(job)) await ctx.blobs.delete(key).catch(() => {});
-    if (job.blobKey) await ctx.blobs.delete(job.blobKey).catch(() => {});
-    await db.delete(schema.jobChunks).where(eq(schema.jobChunks.jobId, job.id));
-    await db.delete(schema.jobs).where(eq(schema.jobs.id, job.id));
+    await deleteJobArtifacts(ctx, job);
     changed++;
   }
   if (changed > 0) ctx.invalidateQueries();
@@ -233,6 +261,11 @@ async function jobSnapshot(
 async function failJob(ctx: Ctx, jobId: string, error: string) {
   const db = ctx.db<typeof schema>();
   const [job] = await db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId));
+  // Already taken/abandoned: remove the row too, not just the inputs.
+  if (job?.deleteAfterComplete) {
+    await deleteJobArtifacts(ctx, job);
+    return;
+  }
   const inputKeys: string[] = job?.inputBlobKeysJson
     ? (JSON.parse(job.inputBlobKeysJson) as string[])
     : [];
@@ -522,7 +555,27 @@ export const Actions = {
       ctx.invalidateQueries();
       const freshJob: Job = { ...job, inputBlobKeysJson: JSON.stringify(inputBlobKeys) };
 
+      // The user may take/abandon the job while it is still processing
+      // (deleteJob then only sets deleteAfterComplete). Re-read the row
+      // at each completion point: if the flag is set, discard the
+      // inputs/output and the row instead of storing anything.
+      const discardIfAbandoned = async (): Promise<boolean> => {
+        const [current] = await db
+          .select()
+          .from(schema.jobs)
+          .where(eq(schema.jobs.id, job.id));
+        if (!current?.deleteAfterComplete) return false;
+        await deleteJobArtifacts(ctx, current);
+        return true;
+      };
+      const discardedResult = {
+        ok: true, pending: false, jobId: job.id, error: null,
+        downloadUrl: null, filename: null, fileSize: null, resultText: null,
+        message: "暫存已刪除",
+      };
+
       if (totalSize > DIRECT_MAX_INPUT_BYTES) {
+        if (await discardIfAbandoned()) return discardedResult;
         return startAgentTask(ctx, freshJob, inputBlobKeys);
       }
       let result;
@@ -543,11 +596,13 @@ export const Actions = {
         return fail(`處理失敗：${message}`);
       }
       if (result.tooLarge) {
+        if (await discardIfAbandoned()) return discardedResult;
         return startAgentTask(ctx, freshJob, inputBlobKeys);
       }
       if (!result.ok) {
         return fail(result.error ?? "處理失敗");
       }
+      if (await discardIfAbandoned()) return discardedResult;
       for (const key of inputBlobKeys) await ctx.blobs.delete(key).catch(() => {});
       if (!result.filename || result.base64 === null || result.fileSize === null) {
         // Preview / text-only result.
@@ -606,7 +661,7 @@ export const Actions = {
         return {
           jobId: args.jobId, op: "", paramsJson: "{}", inputNames: [],
           status: "failed" as const, progress: 0,
-          message: "找不到此作業，或檔案已超過 15 分鐘自動刪除",
+          message: "找不到此作業，或暫存已刪除（下載完成後立刻刪除；沒下載的 15 分鐘後自動刪除）",
           downloadUrl: null, filename: null, fileSize: null, resultText: null,
           startedAtMs: Date.now(),
         };
@@ -630,7 +685,13 @@ export const Actions = {
         .db<typeof schema>()
         .select()
         .from(schema.jobs)
-        .where(ne(schema.jobs.op, "preview"))
+        .where(
+          and(
+            ne(schema.jobs.op, "preview"),
+            // Taken/abandoned jobs must not be resurrected here.
+            eq(schema.jobs.deleteAfterComplete, false),
+          ),
+        )
         .orderBy(desc(schema.jobs.createdAt))
         .limit(1);
       if (!job) return { job: null };
@@ -668,6 +729,13 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // The job may already be deleted (taken/abandoned): never leave
+      // orphan output chunks behind for a row that no longer exists.
+      const [job] = await db
+        .select({ id: schema.jobs.id })
+        .from(schema.jobs)
+        .where(eq(schema.jobs.id, args.jobId));
+      if (!job) return { ok: false };
       await db
         .insert(schema.jobChunks)
         .values({ jobId: args.jobId, fileIndex: -1, chunkIndex: args.index, data: args.dataBase64 })
@@ -702,6 +770,12 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [job] = await db.select().from(schema.jobs).where(eq(schema.jobs.id, args.jobId));
       if (!job) return { ok: false, fileSize: null };
+      // Taken/abandoned while the agent worked: discard the returned
+      // output, the inputs and the row instead of storing the file.
+      if (job.deleteAfterComplete) {
+        await deleteJobArtifacts(ctx, job);
+        return { ok: true, fileSize: null };
+      }
       const inputKeys: string[] = job.inputBlobKeysJson
         ? (JSON.parse(job.inputBlobKeysJson) as string[])
         : [];
@@ -767,9 +841,36 @@ export const Actions = {
     },
   }),
 
+  deleteJob: defineAction({
+    description:
+      "下載完成（存檔/複製文字）或放棄作業後立刻刪除暫存：成品、上傳檔、切片與紀錄一併移除，不等 15 分鐘；還在上傳/處理中的作業改標記為完成即刪。",
+    request: z.object({ jobId: z.string().min(1).max(64) }),
+    response: z.object({ deleted: z.boolean(), scheduled: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [job] = await db
+        .select()
+        .from(schema.jobs)
+        .where(eq(schema.jobs.id, args.jobId));
+      // Already gone counts as deleted: the caller just saved the file
+      // and wants the temporary copy removed.
+      if (!job) return { deleted: true, scheduled: false };
+      if (job.status === "uploading" || job.status === "processing") {
+        await db
+          .update(schema.jobs)
+          .set({ deleteAfterComplete: true, updatedAt: new Date() })
+          .where(eq(schema.jobs.id, args.jobId));
+        ctx.invalidateQueries();
+        return { deleted: false, scheduled: true };
+      }
+      await deleteJobArtifacts(ctx, job);
+      return { deleted: true, scheduled: false };
+    },
+  }),
+
   cleanupExpired: defineAction({
     description:
-      "清理作業：卡死無進度的標記失敗可重試，完成/失敗超過 15 分鐘的刪除上傳檔、成品與紀錄（排程每 5 分鐘自動執行）。",
+      "清理作業備援：卡死無進度的標記失敗可重試，已取走/放棄的立刻刪除，完成/失敗超過 15 分鐘仍未下載的刪除上傳檔、成品與紀錄（排程每 5 分鐘自動執行）。",
     request: z.object({}),
     response: z.object({ deleted: z.number() }),
     async handler(ctx) {

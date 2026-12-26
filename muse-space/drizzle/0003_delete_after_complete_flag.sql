@@ -1,0 +1,1 @@
+ALTER TABLE jobs ADD COLUMN delete_after_complete INTEGER NOT NULL DEFAULT 0;

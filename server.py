@@ -20,6 +20,9 @@ HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8767"))
 LIBREOFFICE_PATH = os.environ.get("LIBREOFFICE_PATH") or shutil.which("libreoffice") or shutil.which("soffice")
 UPLOAD_LIMIT = 128 * 1024 * 1024
+# Results are deleted as soon as they are downloaded (or the client
+# calls /api/delete after copying the text); JOB_TTL is only the
+# fallback sweep for jobs nobody ever downloads.
 JOB_TTL = 15 * 60
 ERR_LIMIT = "上傳檔案總大小超過 128MB，請減少檔案數量或大小後再試"
 ERR_NO_LIBREOFFICE = "目前環境未安裝 LibreOffice，暫不支援 Office 轉 PDF，其餘功能皆可正常使用"
@@ -792,7 +795,15 @@ class PdfHandler(BaseHTTPRequestHandler):
             if not j or not fpath or not os.path.isfile(fpath):
                 self._send_text("找不到下載檔案", status=404)
                 return
-            self._send_file(fpath)
+            try:
+                self._send_file(fpath)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            # Downloaded: delete the temporary job directory and record
+            # immediately instead of waiting for the TTL sweep.
+            d = store.pop_dir(job_id)
+            if d and os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
             return
         self._send_text("找不到路徑", status=404)
 
@@ -815,6 +826,15 @@ class PdfHandler(BaseHTTPRequestHandler):
                 self._send_json(do_preview(paths))
             finally:
                 shutil.rmtree(tmpdir, ignore_errors=True)
+            return
+        if path.startswith("/api/delete/"):
+            # Client took the result without downloading the file (e.g.
+            # copied the extracted text): delete the temporary job now.
+            job_id = path.rsplit("/", 1)[-1]
+            d = store.pop_dir(job_id)
+            if d and os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+            self._send_json({"ok": True})
             return
         if path == "/api/task":
             op = (fields.get("op") or [""])[0]
